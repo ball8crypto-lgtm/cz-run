@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CZ Runner — Jump the BNBs (Fixed)</title>
+  <style>
+    :root{
+      --bg: #0b1020;
+      --fg: #e6edf3;
+      --muted: #9aa4b2;
+      --accent: #ffd24a;
+      --accent-dark: #b88f00;
+      --card: #12192e;
+    }
+    *{ box-sizing: border-box }
+    html, body {
+      height: 100%;
+      margin: 0;
+      background: radial-gradient(1200px 700px at 70% 20%, #162341 0%, var(--bg) 60%);
+      color: var(--fg);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+    }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    h1{ font-size: clamp(20px, 3vw, 28px); margin: 0; letter-spacing: 0.5px }
+    .btn{ background: var(--accent); color: #201a00; border: none; border-radius: 14px; padding: 10px 16px; font-weight: 700; cursor: pointer;
+      box-shadow: 0 6px 20px rgba(255,210,74,0.25); transition: transform .1s ease; }
+    .btn:active{ transform: translateY(1px) }
+    .card { background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(0,0,0,0.1)); border: 1px solid rgba(255,255,255,0.06); border-radius: 18px; box-shadow: 0 10px 30px rgba(0,0,0,0.35); padding: 16px; }
+    .hud{ display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom: 8px; color: var(--muted); font-size: 14px; }
+    .scorebox{ display:flex; gap:14px; align-items:center; }
+    .scorebox b{ color: var(--fg); font-variant-numeric: tabular-nums; font-size: 16px }
+    .hint { color: var(--muted); font-size: 13px }
+    footer{ color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px }
+    canvas { display:block; width: 100%; height: auto; border-radius: 14px; background: linear-gradient(180deg, #0e1530 0%, #0a0f22 100%); }
+    .pill { padding:6px 10px; border-radius: 999px; background: rgba(255,255,255,0.06); color: var(--fg); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>CZ Runner <span class="pill">beta</span></h1>
+      <button class="btn" id="playBtn" aria-label="Start game">Start ▶</button>
+    </header>
+
+    <section id="gameCard" class="card" aria-label="Game">
+      <div class="hud">
+        <div class="scorebox">
+          <span>Score: <b id="score">0</b></span>
+          <span>High: <b id="high">0</b></span>
+          <span>Speed: <b id="spd">1.0x</b></span>
+        </div>
+        <div class="hint">Press Space / ↑ to jump · Tap for mobile · R to restart</div>
+      </div>
+      <canvas id="game" width="900" height="300" role="img" aria-label="Endless runner game canvas"></canvas>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>How to play</summary>
+        <ul>
+          <li>Press <b>Space</b>, <b>W</b>, or <b>↑</b> to jump.</li>
+          <li>On mobile, <b>tap</b> the canvas.</li>
+          <li>Avoid the <b>BNB coins</b>. Survive to rack up points. Speed increases over time.</li>
+          <li>Press <b>R</b> or click <b>Start</b> to restart after a collision.</li>
+        </ul>
+      </details>
+    </section>
+
+    <footer>
+      Fan-made parody runner inspired by the offline T‑Rex game. No official affiliation. Logos are stylized placeholders.
+    </footer>
+  </div>
+
+  <script>
+    // Colors safe for Canvas (avoid CSS var() in ctx styles)
+    const COLORS = { text: '#ffffff', subtext: 'rgba(230,237,243,0.75)', danger: '#ff6b6b' };
+
+    // ----- Utility: HiDPI canvas scaling -----
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    if(!ctx){
+      alert('Your browser does not support Canvas 2D.');
+    }
+    function scaleForHiDPI() {
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const logicalW = Math.min(900, Math.max(640, Math.floor(window.innerWidth * 0.92)));
+      const logicalH = 300;
+      canvas.style.width = logicalW + 'px';
+      canvas.style.height = logicalH + 'px';
+      canvas.width = Math.floor(logicalW * dpr);
+      canvas.height = Math.floor(logicalH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    scaleForHiDPI();
+    window.addEventListener('resize', scaleForHiDPI);
+
+    // ----- Game state -----
+    const state = {
+      running: false,
+      gameOver: false,
+      t: 0,
+      speed: 6,
+      score: 0,
+      high: Number(localStorage.getItem('czrunner_high') || 0),
+      gravity: 0.7,
+      jumpVel: -12.5,
+      spawnEvery: 90,
+      lastSpawn: 0,
+      entities: [],
+      clouds: [],
+    };
+
+    // ----- Player (CZ) -----
+    class Player {
+      constructor(){
+        this.x = 60; this.y = 0; this.w = 46; this.h = 64;
+        this.vy = 0; this.onGround = false;
+        this.groundY = canvas.height / (window.devicePixelRatio||1) - 60;
+        this.y = this.groundY - this.h;
+      }
+      update(){
+        this.vy += state.gravity;
+        this.y += this.vy;
+        if(this.y + this.h >= this.groundY){
+          this.y = this.groundY - this.h; this.vy = 0; this.onGround = true;
+        } else { this.onGround = false; }
+      }
+      jump(){ if(this.onGround){ this.vy = state.jumpVel; } }
+      draw(){
+        const x=this.x,y=this.y,w=this.w,h=this.h;
+        ctx.fillStyle = '#7bd1ff'; roundRect(ctx, x, y+8, w, h-8, 10, true);
+        ctx.fillStyle = '#f6d6b8'; roundRect(ctx, x+10, y-18, 26, 26, 6, true);
+        ctx.strokeStyle = '#222'; ctx.lineWidth = 2;
+        ctx.strokeRect(x+13, y-14, 10, 10); ctx.strokeRect(x+27, y-14, 10, 10);
+        ctx.beginPath(); ctx.moveTo(x+23, y-9); ctx.lineTo(x+27, y-9); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x+23, y-3, 4, 0, Math.PI); ctx.stroke();
+        ctx.fillStyle = '#1e293b'; roundRect(ctx, x+4, y+h-6, 16, 6, 3, true); roundRect(ctx, x+w-20, y+h-6, 16, 6, 3, true);
+      }
+      getAABB(){ return {x:this.x+6, y:this.y, w:this.w-12, h:this.h}; }
+    }
+
+    // ----- Obstacle -----
+    class Coin {
+      constructor(){
+        const groundY = player.groundY;
+        this.size = rand(28, 40);
+        this.x = canvas.width / (window.devicePixelRatio||1) + rand(0, 200);
+        this.y = groundY - this.size - rand(0, 6);
+        this.speedFactor = rand(0.95, 1.1);
+        this.rot = 0; this.rotSpeed = rand(0.02, 0.05);
+        this.passed = false;
+      }
+      update(){ this.x -= state.speed * this.speedFactor; this.rot += this.rotSpeed; }
+      offscreen(){ return this.x + this.size < -20; }
+      draw(){
+        const s=this.size; ctx.save();
+        ctx.translate(this.x + s/2, this.y + s/2); ctx.rotate(Math.sin(this.rot)*0.2); ctx.translate(-s/2, -s/2);
+        ctx.fillStyle = '#ffd24a'; ctx.strokeStyle = '#b88f00'; ctx.lineWidth = 3; roundRect(ctx, 0,0,s,s,s*0.2,true,true);
+        ctx.strokeStyle = '#7a5d00'; ctx.lineWidth = 2; ctx.beginPath();
+        const m=s*0.18, c=s/2; ctx.moveTo(c,m); ctx.lineTo(s-m,c); ctx.lineTo(c,s-m); ctx.lineTo(m,c); ctx.closePath(); ctx.stroke();
+        ctx.font = `${Math.floor(s*0.23)}px ui-sans-serif`; ctx.fillStyle = '#201a00'; ctx.textAlign = 'center'; ctx.textBaseline='middle'; ctx.fillText('BNB', s/2, s/2+1);
+        ctx.restore();
+      }
+      getAABB(){ return {x:this.x+6, y:this.y+6, w:this.size-12, h:this.size-12}; }
+    }
+
+    // ----- Scenery -----
+    class Ground {
+      constructor(){ this.y = player.groundY; this.offset = 0; }
+      update(){ this.offset = (this.offset + state.speed) % 40; }
+      draw(){
+        const y=this.y+8; ctx.fillStyle = '#0d142b'; ctx.fillRect(0,y,canvas.width,canvas.height-y);
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); ctx.stroke();
+        const dashW=24,gap=16,total=Math.ceil(canvas.width/(dashW+gap))+2; ctx.fillStyle='rgba(255,255,255,0.08)';
+        for(let i=0;i<total;i++){ const x = i*(dashW+gap) - this.offset; ctx.fillRect(x, y+18, dashW, 3); }
+      }
+    }
+    class Cloud {
+      constructor(){ this.x = canvas.width / (window.devicePixelRatio||1) + rand(0, 200); this.y = rand(20,110); this.w=rand(60,140); this.h=rand(22,40); this.speed=rand(0.5,1.2); this.alpha=rand(0.15,0.35); }
+      update(){ this.x -= this.speed; }
+      offscreen(){ return this.x + this.w < -10; }
+      draw(){ ctx.globalAlpha=this.alpha; ctx.fillStyle='#e6edf3'; roundRect(ctx,this.x,this.y,this.w,this.h,12,true); roundRect(ctx,this.x+20,this.y-8,this.w*0.6,this.h*0.9,12,true); ctx.globalAlpha=1; }
+    }
+
+    // ----- Helpers -----
+    function rand(min,max){ return Math.random()*(max-min)+min }
+    function roundRect(ctx, x, y, w, h, r, fill=true, stroke=false){
+      if(w<2*r) r = w/2; if(h<2*r) r = h/2;
+      ctx.beginPath(); ctx.moveTo(x+r,y);
+      ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r);
+      if(fill) ctx.fill(); if(stroke) ctx.stroke();
+    }
+    function aabbIntersect(a,b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y }
+
+    // ----- Initialize world -----
+    const player = new Player();
+    const ground = new Ground();
+    function spawnClouds(){ if(state.clouds.length < 5 && Math.random() < 0.03) state.clouds.push(new Cloud()); }
+
+    // ----- Input -----
+    window.addEventListener('keydown', (e)=>{
+      if(['Space','ArrowUp','KeyW','KeyR','Enter'].includes(e.code)) e.preventDefault();
+      if(['Space','ArrowUp','KeyW'].includes(e.code)) handleJump();
+      if(e.code==='KeyR' || e.code==='Enter') restart();
+    });
+    document.getElementById('playBtn').addEventListener('click', ()=>{ if(state.gameOver) restart(); state.running = true; });
+    canvas.addEventListener('pointerdown', ()=>{ handleJump(); });
+
+    function handleJump(){ if(!state.running){ state.running = true; } if(!state.gameOver){ player.jump(); } }
+    function restart(){
+      state.running = true; state.gameOver = false; state.t = 0; state.speed = 6; state.score = 0; state.lastSpawn = 0;
+      state.entities = []; state.clouds = []; player.y = player.groundY - player.h; player.vy = 0; player.onGround = true; draw();
+    }
+
+    // ----- Game loop -----
+    let lastTime = performance.now();
+    function loop(now){
+      lastTime = now;
+      if(state.running && !state.gameOver){ update(); draw(); } else { draw(); }
+      requestAnimationFrame(loop);
+    }
+
+    function update(){
+      state.t++;
+      state.speed = 6 + Math.min(10, Math.floor(state.t/600));
+      if(state.t - state.lastSpawn > state.spawnEvery){ state.entities.push(new Coin()); state.lastSpawn = state.t; state.spawnEvery = Math.max(45, state.spawnEvery - 0.5); }
+      spawnClouds();
+      for(const c of state.clouds){ c.update(); } state.clouds = state.clouds.filter(c=>!c.offscreen());
+      player.update(); ground.update();
+      for(const e of state.entities){ e.update(); } state.entities = state.entities.filter(e=>!e.offscreen());
+      const pBox = player.getAABB();
+      for(const e of state.entities){
+        if(!e.passed && e.x + e.size < player.x){ e.passed = true; state.score += 10; }
+        if(aabbIntersect(pBox, e.getAABB())){ endGame(); break; }
+      }
+      document.getElementById('score').textContent = String(state.score);
+      document.getElementById('spd').textContent = (state.speed/6).toFixed(1) + 'x';
+      document.getElementById('high').textContent = String(state.high);
+    }
+
+    function endGame(){ state.gameOver = true; state.running = false; if(state.score > state.high){ state.high = state.score; localStorage.setItem('czrunner_high', String(state.high)); } }
+
+    function draw(){
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.globalAlpha = 0.08; for(let i=0;i<40;i++){ const x=(i*97 + state.t*0.3) % (canvas.width/2); ctx.fillStyle = COLORS.text; ctx.fillRect(x*2, 20 + (i*53)%110, 2, 2); } ctx.globalAlpha = 1;
+      for(const c of state.clouds){ c.draw(); }
+      ground.draw();
+      for(const e of state.entities){ e.draw(); }
+      player.draw();
+      if(!state.running && !state.gameOver){ overlayText('Tap or press Space to start', 'Avoid the BNB coins.'); }
+      if(state.gameOver){ overlayText('Game Over', `Score ${state.score}  ·  High ${state.high}\nPress R or Enter to restart`, true); ctx.strokeStyle = 'rgba(255,107,107,0.8)'; ctx.lineWidth = 6; ctx.strokeRect(3,3,canvas.width-6,canvas.height-6); }
+    }
+
+    function overlayText(title, subtitle='', danger=false){
+      ctx.save();
+      ctx.textAlign='center';
+      ctx.fillStyle = danger ? COLORS.danger : COLORS.text;
+      ctx.font = '700 28px ui-sans-serif';
+      ctx.fillText(title, canvas.width/2, canvas.height/2 - 10);
+      ctx.fillStyle = COLORS.subtext;
+      ctx.font = '14px ui-sans-serif';
+      subtitle.split('\n').forEach((line,i)=>{ ctx.fillText(line, canvas.width/2, canvas.height/2 + 16 + i*18); });
+      ctx.restore();
+    }
+
+    // kickoff
+    draw(); requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
